@@ -246,7 +246,10 @@ def variant_rows(prod, variant, base):
             print(f"  dropped    {variant}: placeholder row {f[0]} {f[2]} (no real sha256)",
                   file=sys.stderr)
             continue
-        kept.append((f + ["src", "any", "any", "*", "-"][max(0, len(f) - 5):])[:10])
+        # A short row (an old 10-column one) is padded to all 13 columns with
+        # the readers' own defaults; nothing past 13 is kept (2.5.5 C7).
+        pad = ["src", "any", "any", "*", "-", "0", "-", "-"]
+        kept.append((f + pad[max(0, len(f) - 5):])[:13])
     if kept:
         print(f"  kept       {variant}: {len(kept)} external row(s) "
               f"({', '.join(sorted({k[0] for k in kept}, key=rc.verkey))})")
