@@ -26,3 +26,5 @@ v2.5.3 c irchub/c/releases.txt v2.5.1
 v2.5.3 rs irchub/rs/releases.txt v2.5.1
 v2.5.4 c irchub/c/releases.txt v2.5.3
 v2.5.4 rs irchub/rs/releases.txt v2.5.3
+v2.5.5 c irchub/c/releases.txt v2.5.4
+v2.5.5 rs irchub/rs/releases.txt v2.5.4
