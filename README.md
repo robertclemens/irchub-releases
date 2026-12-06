@@ -84,9 +84,18 @@ it must print its "No config file found" first-run hint — on this host and, wh
 the image exists, in `ircbuild-rocky8:gcc8`. **Rocky 8 is the old-machine test
 environment, not the target platform.**
 
+Every binary also passes a hardening gate before it is packed, with no
+override: PIE (static-pie for the static artifacts), full RELRO (`GNU_RELRO` +
+`BIND_NOW`), a non-executable stack, and for a glibc C build the stack
+protector and FORTIFY.  The Rust builds go through `cargo auditable`, so each
+binary carries its crate list (`.dep-v0`) and `cargo audit bin <binary>`
+checks a shipped artifact against RustSec.  `meta.tsv`'s `static_libs` also
+names the vendored libssh the hub links (its `LIBSSH_VERSION`).
+
 One-time setup on the build host: Docker (rootless is fine), a Rust toolchain
-with `rustup target add x86_64-unknown-linux-musl`, and `python3-cryptography`
-for `sign.py`.
+with `rustup target add x86_64-unknown-linux-musl` and `cargo install --locked
+cargo-auditable`, `readelf` (binutils) for the hardening gate, and
+`python3-cryptography` for `sign.py`.
 
 ## Layout
 

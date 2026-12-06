@@ -45,6 +45,14 @@ Every binary is smoke-tested: started in an empty directory it must print its
 present, in ircbuild-rocky8:gcc8 — the old-machine test environment (Rocky 8,
 glibc 2.28), not the target platform.  --no-smoke skips both.
 
+Every binary also passes the hardening gate before it is packed (no
+override): PIE (static-pie for static), full RELRO (GNU_RELRO + BIND_NOW), a
+non-executable stack, and for a glibc C build the stack protector and
+FORTIFY.  Rust builds go through cargo-auditable (`cargo install --locked
+cargo-auditable` once), so each binary carries its crate list (.dep-v0) for
+`cargo audit bin`.  meta.tsv's static_libs also names irchub's vendored
+libssh (LIBSSH_VERSION).
+
 The version is read from where the daemon reads it (bot.h/hub.h, and the
 BOT_VERSION/HUB_VERSION literal in the Rust consts.rs), and both variants must
 agree: one upgrade run names one version for the C and the Rust nodes.
@@ -220,11 +228,13 @@ def ensure_musl_image():
          os.path.join(here, "musl.Dockerfile"), here], stdout=subprocess.DEVNULL)
 
 
-def static_libs(variant):
+def static_libs(variant, srcdir=None):
     """The third-party code a static artifact of this variant links in, for
     meta.tsv: the C build's Alpine release and package versions (read from the
-    image it was just built in), the Rust build's rustc (its musl target
-    carries rustc's own self-contained musl; the crates are in Cargo.lock)."""
+    image it was just built in) plus a vendored library the tree pins itself
+    (irchub's libssh: LIBSSH_VERSION in its Makefile), the Rust build's rustc
+    (its musl target carries rustc's own self-contained musl; the crates are
+    in Cargo.lock).  So a CVE maps to the artifacts that shipped it."""
     if variant == "c":
         r = subprocess.run(["docker", "run", "--rm", "--network", "none", MUSL_IMAGE, "sh", "-c",
                             "cat /etc/alpine-release; apk list -I 2>/dev/null"],
@@ -237,6 +247,12 @@ def static_libs(variant):
             m = re.match(r"^\S+?-(\d[^-\s]*-r\d+) \S+ \{([^}]+)\}", line)
             if m and m.group(2) in rc.STATIC_ORIGINS:
                 got[m.group(2)] = m.group(1)
+        mk = os.path.join(srcdir, "Makefile") if srcdir else None
+        if mk and os.path.isfile(mk):
+            with open(mk) as f:
+                m = re.search(r"^LIBSSH_VERSION\s*[:?]?=\s*(\S+)", f.read(), re.M)
+            if m:
+                got["libssh"] = m.group(1)
         parts = [f"alpine={lines[0].strip()}"] + [f"{k}={v}" for k, v in sorted(got.items())]
     else:
         v = subprocess.run(["rustc", "-V"], capture_output=True, text=True).stdout.split()
@@ -275,6 +291,37 @@ def refuse_test_hooks(binary):
                "a release must never carry them")
 
 
+def check_hardening(binary, variant, libc):
+    """The release hardening gate (hardening plan C): every artifact is PIE
+    (static-pie for the static ones), full RELRO (GNU_RELRO + BIND_NOW) and
+    has a non-executable stack; a glibc C build also carries the stack
+    protector and FORTIFY (__stack_chk_fail, __*_chk imports).  Canary and
+    FORTIFY are not checked where they cannot be seen or do not apply: a
+    stripped static binary has no symbols left, and Rust has neither.  Any
+    miss refuses the artifact."""
+    def readelf(*args):
+        r = subprocess.run(["readelf", "-W", *args, binary], capture_output=True, text=True)
+        if r.returncode != 0:
+            rc.die(f"readelf {' '.join(args)} {binary} failed: {r.stderr.strip()}")
+        return r.stdout
+    hdr, ph, dyn = readelf("-h"), readelf("-l"), readelf("-d")
+    have = {
+        "PIE": re.search(r"^\s*Type:\s+DYN\b", hdr, re.M) is not None,
+        "RELRO": "GNU_RELRO" in ph,
+        "BIND_NOW": re.search(r"\(BIND_NOW\)|\(FLAGS_1\).*\bNOW\b", dyn) is not None,
+        "NX": re.search(r"GNU_STACK\s.*\sRW\s", ph) is not None,
+    }
+    if variant == "c" and libc != "static":
+        syms = readelf("--dyn-syms")
+        have["canary"] = "__stack_chk_fail" in syms
+        have["FORTIFY"] = re.search(r"\b__\w+_chk\b", syms.replace("__stack_chk_fail", "")) is not None
+    miss = [k for k, v in have.items() if not v]
+    print(f"  hardening  {' '.join(k for k, v in have.items() if v)}"
+          + ("" if "canary" in have else " (canary/FORTIFY: n/a)"))
+    if miss:
+        rc.die(f"{binary} fails the hardening gate: no {', '.join(miss)}")
+
+
 def build(prod, variant, cfg, work, libc, arch):
     """Build in work/src; return the path of the finished, stripped binary."""
     srcdir = os.path.join(work, "src")
@@ -288,10 +335,15 @@ def build(prod, variant, cfg, work, libc, arch):
         else:
             run_build(["bash", "-c", f"{cfg['build']} && strip {cfg['binary']}"], cwd=srcdir)
         refuse_test_hooks(binary)
+        check_hardening(binary, variant, libc)
         return binary
 
     target_dir = os.path.join(CACHE, f"{prod}-releases", f"cargo-{variant}")
-    cargo = ["cargo", "build", "--release", "--locked", "--bin", cfg["cargo_bin"]]
+    # cargo-auditable (hardening plan §6): the crate list goes into the binary
+    # (.dep-v0), so `cargo audit bin` can map an advisory to shipped artifacts.
+    if subprocess.run(["cargo", "auditable", "--version"], capture_output=True).returncode != 0:
+        rc.die("cargo-auditable is not installed — run: cargo install --locked cargo-auditable")
+    cargo = ["cargo", "auditable", "build", "--release", "--locked", "--bin", cfg["cargo_bin"]]
     if libc == "static":
         t = musl_target(arch)
         cargo += ["--target", t]
@@ -302,6 +354,11 @@ def build(prod, variant, cfg, work, libc, arch):
                                 "CARGO_TERM_COLOR": "never"})
     run(["strip", binary])
     refuse_test_hooks(binary)
+    check_hardening(binary, variant, libc)
+    sects = subprocess.run(["readelf", "-SW", binary], capture_output=True, text=True).stdout
+    if ".dep-v0" not in sects:
+        rc.die(f"{binary} carries no .dep-v0 dependency list (cargo-auditable)")
+    print("  auditable  .dep-v0 crate list embedded")
     return binary
 
 
@@ -451,7 +508,7 @@ def build_variant(prod, v, src, ver, ref, ctime, dirty, kinds, arch, smoke_on, a
             export_tree(src, dirty, os.path.join(work, "src"), ref)
             binary = build(prod, v, cfg, work, libc, arch)
             if libc == "static":
-                libs = static_libs(v)
+                libs = static_libs(v, os.path.join(work, "src"))
             if not os.path.isfile(binary):
                 rc.die(f"build finished but {binary} is missing")
             dynamic = elf_interp(binary)
