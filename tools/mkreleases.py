@@ -29,11 +29,13 @@ The default artifact is FULLY STATIC (musl): no shared libraries at all, so
 one binary runs on any x86_64 Linux — Ubuntu 24.04/26.04 (the servers this is
 for), older machines, Alpine.  Its manifest row says libc "any".  The C
 daemons are built in an Alpine container (tools/musl.Dockerfile, built as
-ircbuild-musl:static on first use) with static OpenSSL + libcurl; the Rust
-daemons are built on this host for the <arch>-unknown-linux-musl target
-(`rustup target add x86_64-unknown-linux-musl` once).  A static binary does
-not pick up distro OpenSSL/libcurl security fixes: a fix there means a new
-release.
+ircbuild-musl:static on first use, rebuilt when its libcurl no longer matches
+the Dockerfile's CURL_VERSION pin) with Alpine's static OpenSSL and a minimal
+static libcurl built from the pinned, signed tarball in tools/third_party/;
+the Rust daemons are built on this host for the <arch>-unknown-linux-musl
+target (`rustup target add x86_64-unknown-linux-musl` once).  A static binary
+does not pick up distro OpenSSL/libcurl security fixes: a fix there means a
+new release.
 
 gnu is a dynamic glibc artifact built on THIS host (…-linux-gnu.tar.gz).
 It uses the distro's OpenSSL/libcurl but only runs on hosts at least as new as
@@ -50,8 +52,8 @@ override): PIE (static-pie for static), full RELRO (GNU_RELRO + BIND_NOW), a
 non-executable stack, and for a glibc C build the stack protector and
 FORTIFY.  Rust builds go through cargo-auditable (`cargo install --locked
 cargo-auditable` once), so each binary carries its crate list (.dep-v0) for
-`cargo audit bin`.  meta.tsv's static_libs also names irchub's vendored
-libssh (LIBSSH_VERSION).
+`cargo audit bin`.  meta.tsv's static_libs also names the source-built
+libcurl (curl=<version>-src) and irchub's vendored libssh (LIBSSH_VERSION).
 
 The version is read from where the daemon reads it (bot.h/hub.h, and the
 BOT_VERSION/HUB_VERSION literal in the Rust consts.rs), and both variants must
@@ -61,6 +63,7 @@ A released artifact is immutable: an existing file with a different hash is
 refused unless --force (its hash is in a manifest that may already be signed).
 """
 import argparse
+import fcntl
 import gzip
 import io
 import os
@@ -76,7 +79,8 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import relcommon as rc  # noqa: E402
 
-MUSL_IMAGE = "ircbuild-musl:static"
+DEFAULT_MUSL_IMAGE = "ircbuild-musl:static"
+MUSL_IMAGE = DEFAULT_MUSL_IMAGE
 OLD_IMAGE = "ircbuild-rocky8:gcc8"   # old-machine smoke test only
 SMOKE_TEXT = b"No config file found"
 CACHE = os.path.expanduser(os.environ.get("XDG_CACHE_HOME", "~/.cache"))
@@ -219,31 +223,70 @@ def have_image(image):
                           capture_output=True).returncode == 0
 
 
+def curl_pin():
+    """The libcurl version musl.Dockerfile pins (ARG CURL_VERSION)."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "musl.Dockerfile")) as f:
+        m = re.search(r"^ARG\s+CURL_VERSION=(\S+)", f.read(), re.M)
+    if not m:
+        rc.die("musl.Dockerfile pins no CURL_VERSION")
+    return m.group(1)
+
+
+def image_curl(image):
+    """The libcurl version an image was built with ('' = none recorded: an
+    image from before libcurl was built from source, or not built)."""
+    r = subprocess.run(["docker", "run", "--rm", "--network", "none", image,
+                        "cat", rc.CURL_VERSION_FILE], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
 def ensure_musl_image():
-    if have_image(MUSL_IMAGE):
-        return
+    """Build MUSL_IMAGE on first use, and rebuild the default image when its
+    libcurl is not the one musl.Dockerfile pins (an image from before the
+    source build, or from before a pin bump).  An overridden image
+    (relstatic's TN_MUSL_IMAGE, e.g. the --latest-deps one) is used as is."""
     here = os.path.dirname(os.path.abspath(__file__))
-    print(f"  building   {MUSL_IMAGE} (first use)")
-    run(["docker", "build", "-q", "-t", MUSL_IMAGE, "-f",
-         os.path.join(here, "musl.Dockerfile"), here], stdout=subprocess.DEVNULL)
+    os.makedirs(CACHE, exist_ok=True)
+    with open(os.path.join(CACHE, "ircbuild-musl.lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)   # parallel static builds: one rebuild
+        if have_image(MUSL_IMAGE):
+            if MUSL_IMAGE != DEFAULT_MUSL_IMAGE:
+                return
+            have, pin = image_curl(MUSL_IMAGE), curl_pin()
+            if have == pin:
+                return
+            print(f"  building   {MUSL_IMAGE} (libcurl {have or 'from Alpine'} → pinned {pin})")
+        else:
+            print(f"  building   {MUSL_IMAGE} (first use)")
+        run(["docker", "build", "-q", "-t", MUSL_IMAGE, "-f",
+             os.path.join(here, "musl.Dockerfile"), here], stdout=subprocess.DEVNULL)
 
 
 def static_libs(variant, srcdir=None):
     """The third-party code a static artifact of this variant links in, for
-    meta.tsv: the C build's Alpine release and package versions (read from the
-    image it was just built in) plus a vendored library the tree pins itself
-    (irchub's libssh: LIBSSH_VERSION in its Makefile), the Rust build's rustc
+    meta.tsv: the C build's Alpine release and package versions (musl,
+    OpenSSL) and its source-built libcurl (curl=<version>-src), all read from
+    the image it was just built in, plus a vendored library the tree pins
+    itself (irchub's libssh: LIBSSH_VERSION in its Makefile), the Rust build's rustc
     (its musl target carries rustc's own self-contained musl; the crates are
     in Cargo.lock).  So a CVE maps to the artifacts that shipped it."""
     if variant == "c":
         r = subprocess.run(["docker", "run", "--rm", "--network", "none", MUSL_IMAGE, "sh", "-c",
-                            "cat /etc/alpine-release; apk list -I 2>/dev/null"],
+                            "cat /etc/alpine-release; echo \"@curl $(cat "
+                            f"{rc.CURL_VERSION_FILE} 2>/dev/null)\"; apk list -I 2>/dev/null"],
                            capture_output=True, text=True)
         if r.returncode != 0:
             rc.die(f"cannot list the packages of {MUSL_IMAGE}: {r.stderr.strip()}")
         lines = r.stdout.splitlines()
         got = {}
         for line in lines[1:]:
+            if line.startswith("@curl"):
+                cv = line[5:].strip()
+                if not cv:
+                    rc.die(f"{MUSL_IMAGE} records no source-built libcurl "
+                           f"({rc.CURL_VERSION_FILE}): rebuild it from tools/musl.Dockerfile")
+                got["curl"] = f"{cv}-src"
+                continue
             m = re.match(r"^\S+?-(\d[^-\s]*-r\d+) \S+ \{([^}]+)\}", line)
             if m and m.group(2) in rc.STATIC_ORIGINS:
                 got[m.group(2)] = m.group(1)
@@ -279,7 +322,9 @@ def musl_target(arch):
 TEST_HOOK_VARS = (b"IRCBOT_UPDATE_BASE", b"IRCBOT_UPDATE_PUBKEY",
                   b"IRCHUB_UPDATE_BASE", b"IRCHUB_UPDATE_PUBKEY",
                   b"IRCHUB_BOT_RELEASE_BASE", b"IRCHUB_TEST_DRIVER_SILENCE",
-                  b"IRCHUB_TEST_PUBIP")
+                  b"IRCHUB_TEST_PUBIP",
+                  # 2.5.7 clock-step hooks: files in a node's own directory
+                  b".irchub.test_clock", b".ircbot.test_clock")
 
 
 def refuse_test_hooks(binary):

@@ -148,9 +148,10 @@ def verkey(v):
 # the oldest a 2.5.4 hub links with, so a 2.5.1/2.5.2 node steps through it;
 # 2.5.4 is the oldest a 2.5.5 hub links with, so a 2.5.3 node steps through
 # it; 2.5.5 is the oldest a 2.5.6 hub links with, so a 2.5.4 node steps
+# through it; 2.5.6 is the oldest a 2.5.7 hub links with, so a 2.5.5 node steps
 # through it.  Applied to meta.tsv by mkreleases.py and to every manifest row by
 # mkmanifest.py, so a forgotten --min-from cannot publish a skip.
-MIN_FROM_FLOORS = ("2.5.0", "2.5.1", "2.5.3", "2.5.4", "2.5.5")
+MIN_FROM_FLOORS = ("2.5.0", "2.5.1", "2.5.3", "2.5.4", "2.5.5", "2.5.6")
 
 
 def min_from_floor(ver, min_from):
@@ -176,14 +177,18 @@ META_HEADER = ("# version\tdate\tsrc_deps\tmin_from\tstatic_libs\tcommit  (tab-s
                "written by tools/mkreleases.py, read by tools/mkmanifest.py)\n"
                "# src_deps applies to source rows only; binary rows always carry 'none'.\n"
                "# static_libs: what the static build linked in (C: the Alpine release and "
-               "package versions; Rust: rustc), '-' = not recorded.\n"
+               "package versions, libcurl's source version, libssh; Rust: rustc), "
+               "'-' = not recorded.\n"
                "# commit: the source commit built (mkreleases.py --version uses it when the "
                "source repo has no v<version> tag), '-' = not recorded.\n")
 META_FIELDS = 5   # the columns after the version
 
-# Alpine origin packages whose code a static C release links in.
-STATIC_ORIGINS = ("musl", "openssl", "curl", "nghttp2", "nghttp3", "zlib", "zstd", "brotli",
-                  "libidn2", "libpsl", "libunistring")
+# Alpine origin packages whose code a static C release links in.  libcurl is
+# not one: musl.Dockerfile builds it from a pinned source tarball
+# (third_party/), recorded as curl=<version>-src from the image's
+# CURL_VERSION_FILE.
+STATIC_ORIGINS = ("musl", "openssl")
+CURL_VERSION_FILE = "/usr/local/share/irc-curl-version"
 
 
 def meta_load(path):

@@ -70,7 +70,7 @@ is already in a signed manifest. Both variants must report the same version.
 
 | artifact | built by | runs on |
 |---|---|---|
-| `…-x86_64-linux-static.tar.gz` (`static`) | C: Alpine container, static musl + static OpenSSL/libcurl (`tools/musl.Dockerfile` → `ircbuild-musl:static`, built on first use). Rust: this host, `x86_64-unknown-linux-musl` target | any x86_64 Linux — Ubuntu 24.04 / 26.04 LTS (the target servers), older distros, Alpine. Manifest libc = `any` |
+| `…-x86_64-linux-static.tar.gz` (`static`) | C: Alpine container, static musl + Alpine's static OpenSSL + a minimal static libcurl built from the pinned, signed tarball in `tools/third_party/` (`tools/musl.Dockerfile` → `ircbuild-musl:static`, built on first use and rebuilt when the curl pin moves). Rust: this host, `x86_64-unknown-linux-musl` target | any x86_64 Linux — Ubuntu 24.04 / 26.04 LTS (the target servers), older distros, Alpine. Manifest libc = `any` |
 | `…-x86_64-linux-gnu.tar.gz` (`gnu`) | this host, dynamic, distro OpenSSL/libcurl | glibc hosts at least as new as the build host |
 | `…-src.tar.gz` (`src`) | `git archive` of the committed tree | a host with the build deps in `meta.tsv` |
 
@@ -78,6 +78,18 @@ Updaters take the first matching binary row, and the static row is listed first,
 so nodes install the static build unless it is missing. Trade-off: a static
 binary carries its own OpenSSL/libcurl, so a security fix in those libraries
 means cutting a new release rather than an `apt upgrade`.
+
+libcurl is built from source, not taken from Alpine's `curl-static`: Alpine's
+brotli/nghttp2/libpsl/zstd static libraries are LTO-only objects, which made
+every static link warn (`lto-wrapper: … dropping all '-Xassembler' and '-Wa'
+options`), and the daemons only need HTTPS over OpenSSL (HTTP/1.1, a CA file
+picked at runtime, a proxy from the environment).  `tools/musl.Dockerfile`
+pins `CURL_VERSION`/`CURL_SHA256` in one place, checks the sha256 again, and
+builds libcurl with every option that matters set explicitly (unknown options
+fail the build).  The tarball is upstream's, signed by Daniel Stenberg
+(`27ED EAF2 2F3A BCEB 50DB 9A12 5CC9 08FD B71E 12C2`); `testnet.sh deps`
+checks the pin against curl.se and curl's own CVE list, and `testnet.sh update`
+fetches, verifies and pins a newer one in both releases repos' `tools/`.
 
 Every binary is smoke-tested before it is packed: started in an empty directory
 it must print its "No config file found" first-run hint — on this host and, when
@@ -90,7 +102,8 @@ override: PIE (static-pie for the static artifacts), full RELRO (`GNU_RELRO` +
 protector and FORTIFY.  The Rust builds go through `cargo auditable`, so each
 binary carries its crate list (`.dep-v0`) and `cargo audit bin <binary>`
 checks a shipped artifact against RustSec.  `meta.tsv`'s `static_libs` also
-names the vendored libssh the hub links (its `LIBSSH_VERSION`).
+names the source-built libcurl (`curl=<version>-src`) and the vendored libssh
+the hub links (its `LIBSSH_VERSION`).
 
 One-time setup on the build host: Docker (rootless is fine), a Rust toolchain
 with `rustup target add x86_64-unknown-linux-musl` and `cargo install --locked
@@ -111,7 +124,8 @@ robertclemens/irchub-releases/
 │   ├── mkmanifest.py       # regenerate every releases.txt from what is on disk
 │   ├── sign.py             # sign / verify every releases.txt
 │   ├── relcommon.py        # shared by the three (source paths, version sources)
-│   └── musl.Dockerfile     # static C build image
+│   ├── musl.Dockerfile     # static C build image (pins CURL_VERSION/CURL_SHA256)
+│   └── third_party/        # curl-X.Y.Z.tar.xz + .asc (upstream, signed)
 └── irchub/
     ├── c/                  # C variant
     │   ├── releases.txt    # generated — do not edit
