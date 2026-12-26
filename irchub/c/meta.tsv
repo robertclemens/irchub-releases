@@ -1,6 +1,6 @@
 # version	date	src_deps	min_from	static_libs	commit  (tab-separated; written by tools/mkreleases.py, read by tools/mkmanifest.py)
 # src_deps applies to source rows only; binary rows always carry 'none'.
-# static_libs: what the static build linked in (C: the Alpine release and package versions; Rust: rustc), '-' = not recorded.
+# static_libs: what the static build linked in (C: the Alpine release and package versions, libcurl's source version, libssh; Rust: rustc), '-' = not recorded.
 # commit: the source commit built (mkreleases.py --version uses it when the source repo has no v<version> tag), '-' = not recorded.
 v2.4.0	2026-09-23	gcc,make,libssl,libcurl	*	-	a82a38e98cd97e145cccd36f12520e75fc3255a7
 v2.4.1	2026-09-23	gcc,make,libssl,libcurl	*	-	040a1698d9c31a763f77d25d68e7a21913763ce9
@@ -16,3 +16,4 @@ v2.5.3	2026-11-20	gcc,make,cmake,libssl,libcurl	v2.5.1	alpine=3.24.4,brotli=1.2.
 v2.5.4	2026-11-27	gcc,make,cmake,libssl,libcurl	v2.5.3	alpine=3.24.4,brotli=1.2.1-r0,curl=8.23.0-r0,libidn2=2.3.8-r0,libpsl=0.21.5-r3,libunistring=1.4.2-r0,musl=1.2.6-r3,nghttp2=1.70.0-r0,nghttp3=1.15.0-r0,openssl=3.5.9-r1,zlib=1.4-r0,zstd=1.6.0-r1	2beadbb6997497c8b7f2c9b3eb969e38c0c8e8cc
 v2.5.5	2026-12-03	gcc,make,cmake,libssl,libcurl	v2.5.4	alpine=3.24.4,brotli=1.2.1-r0,curl=8.23.0-r0,libidn2=2.3.8-r0,libpsl=0.21.5-r3,libunistring=1.4.2-r0,musl=1.2.6-r3,nghttp2=1.70.0-r0,nghttp3=1.15.0-r0,openssl=3.5.10-r0,zlib=1.4-r0,zstd=1.6.0-r1	b0daa6f02ef14585a25cd92c56f3e446aee6f9fc
 v2.5.6	2026-12-10	gcc,make,cmake,libssl,libcurl	v2.5.5	alpine=3.25.0,brotli=1.2.1-r0,curl=8.23.0-r0,libidn2=2.3.8-r0,libpsl=0.21.5-r3,libssh=0.12.2,libunistring=1.4.2-r0,musl=1.2.6-r7,nghttp2=1.71.0-r0,nghttp3=1.19.0-r0,openssl=3.5.10-r0,zlib=1.4-r0,zstd=1.6.0-r1	66b1ca3faae36f3558ebc1d7f901022e6a97ce7c
+v2.5.7	2026-12-26	gcc,make,cmake,libssl,libcurl	v2.5.6	alpine=3.25.1,curl=8.24.0-src,libssh=0.12.2,musl=1.2.6-r7,openssl=3.5.10-r0	8994f7845f1572a3c70fbd200b957d0768dcf928
